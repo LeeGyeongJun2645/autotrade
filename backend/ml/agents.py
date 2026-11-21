@@ -2016,25 +2016,11 @@ class SimAgent:
                 logger.debug("[%s] 손실패턴 패널티 %.0f%% → prob=%.3f", self.agent_id, _lp * 100, prob)
                 if prob < self.adaptive_buy_threshold:
                     return "hold", round(prob, 4)
-            # ── Meta-Labeling 2차 필터 ───────────────────────────────
-            # 1차 BUY 신호를 실제로 거래할지 2차 모델이 판단 (False Positive 감소)
-            if self._meta_model is not None and self._meta_scaler is not None:
-                try:
-                    _h = datetime.now(ZoneInfo("Asia/Seoul")).hour
-                    _meta_feat = np.array([[
-                        prob,
-                        np.sin(2 * np.pi * _h / 24),
-                        np.cos(2 * np.pi * _h / 24),
-                        self._last_adx_14,
-                        self._last_vol_ratio,
-                    ]])
-                    _meta_prob = float(
-                        self._meta_model.predict_proba(self._meta_scaler.transform(_meta_feat))[0, 1]
-                    )
-                    if _meta_prob < 0.5:
-                        return "hold", round(prob, 4)  # 메타 모델이 거부
-                except Exception:
-                    pass
+            # ── Meta-Labeling 2차 필터 (비활성화: 전 모델 ALWAYS_HOLD 판정으로 거래 차단) ──
+            # TODO: 메타 모델 재훈련 후 재활성화
+            # if self._meta_model is not None and self._meta_scaler is not None:
+            #     ...
+            pass
             self._last_hold_reason = ""
             return "buy", round(prob, 4)
         if prob <= (1.0 - self.buy_threshold):
