@@ -2012,10 +2012,9 @@ class SimAgent:
             # ── 손실 패턴 패널티: 과거 동일 신호 조합에서 반복 손실 → 확률 하향 ──
             _lp = self._loss_penalty()
             if _lp > 0:
-                prob = max(0.01, prob * (1 - _lp))
+                # 패널티 적용 후 임계값 아래로 떨어지지 않도록 보정
+                prob = max(self.adaptive_buy_threshold, prob * (1 - _lp))
                 logger.debug("[%s] 손실패턴 패널티 %.0f%% → prob=%.3f", self.agent_id, _lp * 100, prob)
-                if prob < self.adaptive_buy_threshold:
-                    return "hold", round(prob, 4)
             # ── Meta-Labeling 2차 필터 (비활성화: 전 모델 ALWAYS_HOLD 판정으로 거래 차단) ──
             # TODO: 메타 모델 재훈련 후 재활성화
             # if self._meta_model is not None and self._meta_scaler is not None:
@@ -2547,18 +2546,8 @@ async def predict_ensemble(
         a for a in AGENTS.values()
         if a.market == market and a._model is not None
         and not a.agent_id.startswith("RL")  # RL 에이전트 제외 (EV 음수)
-        # 명백히 불량인 에이전트만 제외 — 임시 완화 (자동 비활성화 중단)
-        and not (a.total_trades >= 30 and a.win_rate < 0.25)
-        and not (a.total_trades >= 30 and a.total_return < -0.05)
+        and a.is_active  # 비활성 에이전트 제외 (사용자가 DB로 직접 관리)
     ]
-    if not candidates:
-        # 폴백: 수익률 기준만 유지, 모델 있는 에이전트 사용 (RL 제외 유지)
-        candidates = [
-            a for a in AGENTS.values()
-            if a.market == market and a._model is not None
-            and not a.agent_id.startswith("RL")
-            and not (a.total_trades >= 15 and a.total_return < -0.03)
-        ]
     if not candidates:
         candidates = [
             a for a in AGENTS.values()
