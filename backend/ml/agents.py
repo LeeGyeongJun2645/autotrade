@@ -2754,15 +2754,18 @@ async def predict_ensemble(
         except Exception:
             pass
 
-    # ── 매수 판단: 실증 기반 — buy_avg_prob >= 0.65 + 동적 합의 임계값
-    # buy_prob 0.7~0.8 구간만 EV 양수 → 하한 0.65로 보수적 설정
+    # ── 매수 판단: 동적 임계값 기반 (avg_thr * 1.5 — 모델 prob 범위에 적응)
+    # 고정 0.65 → 동적: 현재 모델 prob이 0.4~0.5로 calibrate돼 고정 하한 불통
     _votes_strong = max(3, round(len(candidates) * 0.40))   # 40% 합의
     _votes_medium = max(2, round(len(candidates) * 0.30))   # 30% 합의
-    if buy_votes >= _votes_strong and buy_avg_prob >= 0.65:
+    _buy_thr_strong = max(avg_thr_adj * 1.5, 0.40)   # 임계값 1.5배 (최소 0.40)
+    _buy_thr_medium = max(avg_thr_adj * 1.8, 0.48)   # 임계값 1.8배 (최소 0.48)
+    _buy_thr_strong_abs = 0.65                         # 고확신 절대 하한 (기존값 유지)
+    if buy_votes >= _votes_strong and buy_avg_prob >= _buy_thr_strong:
         return "buy", round(buy_avg_prob, 4)
-    if buy_votes >= _votes_medium and buy_avg_prob >= 0.72:
+    if buy_votes >= _votes_medium and buy_avg_prob >= _buy_thr_medium:
         return "buy", round(buy_avg_prob, 4)
-    if buy_votes >= 2 and buy_avg_prob >= 0.78:             # 초고확신 소수 강신호
+    if buy_votes >= 2 and buy_avg_prob >= _buy_thr_strong_abs:   # 초고확신 소수 강신호
         return "buy", round(buy_avg_prob, 4)
     # sell 판단: 조정 threshold 미달
     if final_prob < avg_thr_adj:
