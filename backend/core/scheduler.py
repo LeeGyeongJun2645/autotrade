@@ -3543,22 +3543,12 @@ class TradingScheduler:
                 ret_pct = agent.total_return * 100
                 default_thr = default_thresholds.get(agent.agent_id, 0.55)
 
-                # 자동 비활성화 조건 — 명백히 불량인 에이전트만 (임시 완화, 사용자 지시)
-                ensemble_excluded = (
-                    (agent.total_trades >= 30 and agent.win_rate < 0.25) or
-                    (agent.total_trades >= 30 and agent.total_return < -0.05)
-                )
+                # 자동 비활성화 완전 중단 (사용자 지시: 비활성화 하지 말 것)
+                ensemble_excluded = False
 
-                if ensemble_excluded and agent.is_active:
-                    agent.is_active = False
-                    reason = (
-                        f"승률 {agent.win_rate*100:.0f}%<25%" if agent.win_rate < 0.25
-                        else f"수익률 {ret_pct:.1f}%<-5%"
-                    )
-                    adjustments.append(
-                        f"⛔ {agent.agent_id}({agent.feature_set}): 비활성화 ({reason}, {agent.total_trades}건)"
-                    )
-                elif not ensemble_excluded and not agent.is_active:
+                if False:  # 비활성화 차단
+                    pass
+                elif not agent.is_active:
                     agent.is_active = True
                     _thr_min = 0.70 if agent.market == "stock" else 0.10
                     _thr_max = 0.70 if agent.market == "stock" else 0.52
@@ -3881,12 +3871,8 @@ class TradingScheduler:
 
     @staticmethod
     def _is_ensemble_active(a) -> bool:
-        """predict_ensemble 필터 조건과 동일한 기준으로 에이전트 활성 여부 판단."""
-        if a.total_trades >= 30 and a.win_rate < 0.25:
-            return False
-        if a.total_trades >= 30 and a.total_return < -0.05:
-            return False
-        return True
+        """predict_ensemble 필터 조건. 자동 비활성화 중단 (사용자 지시)."""
+        return a.is_active
 
     def get_agents_snapshot(self, active_only: bool = False) -> list[dict]:
         """에이전트 상태 스냅샷 반환 (활성 먼저, 비활성 뒤 → 앙상블 → 펀딩차익 순).
