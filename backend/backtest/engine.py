@@ -216,13 +216,18 @@ _STRATEGY_MAP: dict[str, type[_BaseStrategy]] = {
 SUPPORTED_STRATEGIES = list(_STRATEGY_MAP)
 
 
-def _strategy_params(strategy_name: str) -> dict[str, Any]:
-    """전략명별 config 파라미터 매핑."""
+def _strategy_params(strategy_name: str, is_crypto: bool = False) -> dict[str, Any]:
+    """전략명별 config 파라미터 매핑. 코인은 단기 파라미터 사용."""
     if strategy_name == "volatility_breakout":
         return {"k": settings.volatility_k}
     if strategy_name == "moving_average":
-        return {"ma_short": settings.ma_short, "ma_long": settings.ma_long}
+        # 코인은 MA7/25, 주식은 MA5/20 — API가 최대 30봉 반환하고 MA60은 61봉 필요
+        if is_crypto:
+            return {"ma_short": 7, "ma_long": 25}
+        return {"ma_short": 5, "ma_long": 20}
     if strategy_name == "rsi":
+        if is_crypto:
+            return {"rsi_period": 14, "rsi_oversold": 40.0, "rsi_overbought": 70.0}
         return {
             "rsi_period": settings.rsi_period,
             "rsi_oversold": settings.rsi_oversold,
@@ -271,7 +276,7 @@ def run_backtest(
         stop_loss_rate=settings.stop_loss_rate,
         max_position_ratio=settings.max_position_ratio,
         is_crypto=is_crypto,
-        **_strategy_params(strategy_name),
+        **_strategy_params(strategy_name, is_crypto),
     )
     cerebro.broker.setcash(initial_cash)
     cerebro.broker.setcommission(commission=commission)

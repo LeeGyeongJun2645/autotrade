@@ -249,7 +249,7 @@ async def get_daily_ohlcv(symbol: str, count: int = 30) -> list[dict[str, Any]]:
         },
         force_live=True,
     )
-    rows = (data.get("output2") or [])[:count]
+    rows = (data.get("output") or data.get("output2") or [])[:count]
     result = []
     for r in rows:
         try:
