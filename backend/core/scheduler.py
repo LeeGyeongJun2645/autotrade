@@ -1675,7 +1675,7 @@ class TradingScheduler:
                     ohlcv_by_interval={15: _ohlcv_15m, 60: _ohlcv_60m},
                     extra=_ml_extra,
                 )
-                if _ml_sig == "buy" and _ml_prob >= 0.45:
+                if _ml_sig == "buy" and _ml_prob >= 0.40:
                     _fake_result = StrategyResult(signal="BUY", reason=f"ML앙상블단독({_ml_prob:.2f})")
                     sim_log.push(ticker, f"ML단독 매수신호 {_ml_prob:.1%} @ {current_price:,.0f}원", "BUY")
                     asyncio.create_task(log_trade_decision(
@@ -2797,7 +2797,7 @@ class TradingScheduler:
                         _c_new = float(_ohlcv_gate[-1]["close"])
                         _c_old = float(_ohlcv_gate[0]["close"])
                         _ret_lookback = (_c_new / _c_old - 1) if _c_old > 0 else 0
-                        if _ret_lookback < -0.05:
+                        if _ret_lookback < -0.15:
                             sim_log.push(agent.agent_id,
                                 f"[하락추세차단] {symbol} {_ret_lookback*100:.1f}% 중기하락 진입금지", "INFO")
                             return
