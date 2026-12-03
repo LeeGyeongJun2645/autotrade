@@ -3557,8 +3557,8 @@ class TradingScheduler:
                         f"✅ {agent.agent_id}({agent.feature_set}): 재활성화 (승률 {agent.win_rate*100:.0f}%, 수익 {ret_pct:.1f}%)"
                     )
                 elif agent.is_active:
-                    # 주식: 0.70 최솟값 / 코인: 0.52 최댓값 보장
-                    _thr_min = 0.70 if agent.market == "stock" else 0.10
+                    # 주식: 0.50~0.70 / 코인: 0.10~0.52
+                    _thr_min = 0.50 if agent.market == "stock" else 0.10
                     _thr_max = 0.70 if agent.market == "stock" else 0.52
                     if agent.buy_threshold < _thr_min:
                         agent.buy_threshold = _thr_min
@@ -3663,12 +3663,21 @@ class TradingScheduler:
         all_wins   = sum(a.win_trades for a in agents)
         wr = all_wins / all_trades * 100 if all_trades else 0
 
+        # 오늘 PnL: day_start_balance가 0이면 현재 잔고(=변동 없음)
+        today_start = sum(
+            a.day_start_balance if a.day_start_balance > 0 else (a._balance + a.position_value)
+            for a in agents
+        )
+        today_pnl     = total_now - today_start
+        today_pnl_pct = today_pnl / today_start * 100 if today_start else 0
+
         # 전체 합산 요약
-        pnl_emoji = "📈" if pnl_amt >= 0 else "📉"
+        pnl_emoji   = "📈" if pnl_amt >= 0 else "📉"
+        today_emoji = "📈" if today_pnl >= 0 else "📉"
         summary = (
-            f"총 원금: {total_init:,.0f}원\n"
             f"총 현재: {total_now:,.0f}원\n"
-            f"{pnl_emoji} 총 손익: <b>{pnl_amt:+,.0f}원 ({pnl_pct:+.2f}%)</b>\n"
+            f"{today_emoji} 오늘: <b>{today_pnl:+,.0f}원 ({today_pnl_pct:+.2f}%)</b>\n"
+            f"{pnl_emoji} 누적: {pnl_amt:+,.0f}원 ({pnl_pct:+.2f}%)\n"
             f"전체 승률: {wr:.1f}%  거래: {all_trades}건  활성: {len(active_agents)}/{len(agents)}"
         )
 
