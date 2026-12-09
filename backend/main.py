@@ -1,7 +1,8 @@
-"""FastAPI 메인 앱.
+"""FastAPI 메인 앱 — Donchian 채널 앙상블 전략 (SSRN 5209907).
 
 엔드포인트 목록:
     GET  /health                 서버·모드 상태
+    GET  /mode                   거래 모드 + 전략 정보
     GET  /balance/kis            KIS 잔고 + 보유 종목
     GET  /balance/upbit          업비트 잔고 + 보유 코인
     GET  /price/kis/{symbol}     KIS 현재가
@@ -12,13 +13,17 @@
     DELETE /symbols/kis/{symbol} KIS 감시 종목 삭제
     POST /symbols/upbit          업비트 감시 티커 추가
     DELETE /symbols/upbit/{ticker} 업비트 감시 티커 삭제
+    GET  /strategy/signals       최근 Donchian 신호 스냅샷
+    GET  /trades                 거래 내역 조회
     GET  /scheduler/status       스케줄러 상태
     POST /scheduler/start        스케줄러 시작
     POST /scheduler/stop         스케줄러 중지
-    GET  /stream                 SSE — 5초마다 포지션 스냅샷 스트리밍
-    GET  /ml/signal/{ticker}     XGBoost ML 신호 조회
-    POST /ml/train               ML 모델 학습 트리거
-    GET  /ml/status              ML 모델 학습 상태
+    POST /backtest               Donchian 백테스트 실행
+    POST /scan/kis               KIS 종목 다중 스크리닝
+    GET  /portfolio/history      포트폴리오 히스토리
+    POST /portfolio/snapshot     포트폴리오 스냅샷 저장
+    POST /report/daily           일일 리포트 발송
+    GET  /stream                 SSE — 포지션·신호·로그 실시간 스트리밍
 """
 
 import asyncio
@@ -154,6 +159,21 @@ async def health():
     }
 
 
+@app.get("/mode", tags=["System"])
+async def get_mode():
+    """거래 모드 + 전략 정보 조회."""
+    return {
+        "trade_mode": settings.trade_mode,
+        "is_paper": settings.is_paper,
+        "strategy": "donchian_ensemble",
+        "kis_periods": [20, 55, 110],
+        "upbit_periods": [10, 20, 55],
+        "kis_symbols": scheduler._kis_symbols,
+        "upbit_tickers": scheduler._upbit_tickers,
+        "position_count": len(scheduler.get_positions()),
+    }
+
+
 # ── 잔고 조회 ────────────────────────────────────────────────────
 
 @app.get("/balance/kis", tags=["Balance"])
@@ -265,6 +285,34 @@ async def remove_upbit_ticker(ticker: str):
     return {"removed": ticker, "upbit_tickers": scheduler._upbit_tickers}
 
 
+# ── 전략 신호 조회 ───────────────────────────────────────────────
+
+@app.get("/strategy/signals", tags=["Strategy"])
+async def get_strategy_signals():
+    """최근 Donchian 앙상블 신호 스냅샷 반환 (틱마다 갱신)."""
+    return scheduler.get_donchian_signals()
+
+
+# ── 거래 내역 ────────────────────────────────────────────────────
+
+@app.get("/trades", tags=["Trades"])
+async def get_trade_history(
+    limit: int = Query(default=50, ge=1, le=500),
+    symbol: str | None = Query(default=None),
+):
+    """최근 거래 내역 조회.
+
+    Args:
+        limit:  최대 반환 건수 (기본 50)
+        symbol: 종목코드/티커 필터 (생략 시 전체)
+    """
+    try:
+        trades = await get_trades(limit=limit, symbol=symbol)
+        return {"count": len(trades), "trades": trades}
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=str(e)) from e
+
+
 # ── 스케줄러 제어 ────────────────────────────────────────────────
 
 @app.get("/scheduler/status", tags=["Scheduler"])
@@ -326,6 +374,49 @@ async def backtest(body: BacktestRequest):
         raise HTTPException(status_code=422, detail=str(e)) from e
     except Exception as e:
         raise HTTPException(status_code=502, detail=str(e)) from e
+
+
+# ── KIS 종목 스크리닝 (Stage 8: 주식 보조 실험) ─────────────────
+
+class ScanRequest(BaseModel):
+    symbols: list[str] = Field(..., min_length=1, max_length=50)
+    count: int = Field(default=200, ge=50, le=500)
+
+
+@app.post("/scan/kis", tags=["Scan"])
+async def scan_kis(body: ScanRequest):
+    """KIS 종목 다중 Donchian 스크리닝.
+
+    symbols 리스트를 일봉 Donchian 앙상블로 분석해 BUY/SELL/HOLD 신호 반환.
+    감시 종목 추가 없이 신호만 조회할 때 사용.
+    """
+    from backend.strategies import donchian as donchian_strategy
+
+    async def _analyze_one(symbol: str) -> dict:
+        try:
+            ohlcv = await kis.get_daily_ohlcv(symbol, count=body.count)
+            if not ohlcv:
+                return {"symbol": symbol, "signal": "NO_DATA", "reason": "일봉 데이터 없음"}
+            price_data = await kis.get_price(symbol)
+            current_price = float(price_data["current_price"])
+            result = donchian_strategy.analyze(ohlcv, is_crypto=False)
+            return {
+                "symbol": symbol,
+                "signal": result.signal,
+                "reason": result.reason,
+                "price": current_price,
+                "metadata": result.metadata,
+            }
+        except Exception as exc:
+            return {"symbol": symbol, "signal": "ERROR", "reason": str(exc)}
+
+    results = await asyncio.gather(*[_analyze_one(s) for s in body.symbols])
+    buy_list = [r for r in results if r["signal"] == "BUY"]
+    return {
+        "total": len(results),
+        "buy_count": len(buy_list),
+        "results": results,
+    }
 
 
 # ── 리포트 ──────────────────────────────────────────────────────
@@ -398,16 +489,9 @@ async def stream(request: Request):
                 }
 
                 yield {
-                    "event": "mlsignal",
-                    "data": json.dumps(scheduler.get_ml_signals(), ensure_ascii=False, default=_json_default),
+                    "event": "signals",
+                    "data": json.dumps(scheduler.get_donchian_signals(), ensure_ascii=False, default=_json_default),
                 }
-
-                yield {
-                    "event": "agents",
-                    "data": json.dumps(scheduler.get_agents_snapshot(), ensure_ascii=False, default=_json_default),
-                }
-
-                # funding_arb 데이터는 agents 이벤트에 market='arb'로 포함됨 → 별도 전송 불필요
             except Exception:
                 import logging as _log
                 _log.getLogger(__name__).exception("[SSE] 이벤트 직렬화 오류")

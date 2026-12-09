@@ -296,15 +296,8 @@ class TradingScheduler:
         self._kis_symbols: list[str] = []
         self._upbit_tickers: list[str] = []
         self._lock = asyncio.Lock()
-        self._ml_signals: dict[str, dict] = {}  # {symbol: {"signal": ..., "buy_prob": ..., "news_score": ...}}
-        self._use_atr_risk: bool = False  # 에이전트 검증 완료 시 True → 실매매도 ATR 동적 손익 적용
-        self._btc_oi_hist:    list[dict] = []  # BTC 선물 OI 히스토리 캐시 (코인 에이전트 전체 공유)
-        self._btc_taker_hist: list[dict] = []  # BTC 선물 Taker 비율 히스토리 캐시
-        self._btc_ls_hist:    list[dict] = []  # BTC 글로벌 L/S 비율 히스토리 캐시 (코인 전용)
-        self._btc_ohlcv_cache: list[dict] = []  # BTC 5분봉 OHLCV 캐시 (ML 게이트 BTC 상관관계용)
-        self._obi_snaps: list[float] = []       # BTC 오더북 OBI 스냅샷 (매 5분, 최대 12개 = 60분봉 1개)
-        self._stock_train_cache: dict[str, list] = {}  # 최근 틱에서 수집한 주식 OHLCV (재학습 재사용)
-        self._kospi_train_cache: list[dict] = []       # 최근 틱 KOSPI OHLCV (재학습 재사용)
+        # Donchian 최근 신호 캐시: {symbol: {"signal": "BUY"|"SELL"|"HOLD", "reason": str, "ts": float}}
+        self._donchian_signals: dict[str, dict] = {}
         # DCA 분할매수 상태: {symbol: {"stage": 1~3, "total_budget": float}}
         # stage 1=1차완료, 2=2차완료, 3=3차완료(전량매수)
         self._dca_state: dict[str, dict] = {}
@@ -357,9 +350,9 @@ class TradingScheduler:
         """현재 보유 포지션 스냅샷 반환."""
         return dict(self._positions)
 
-    def get_ml_signals(self) -> dict[str, dict]:
-        """최근 ML 신호 스냅샷 반환."""
-        return dict(self._ml_signals)
+    def get_donchian_signals(self) -> dict[str, dict]:
+        """최근 Donchian 앙상블 신호 스냅샷 반환."""
+        return dict(self._donchian_signals)
 
     # ── 스케줄러 생명주기 ──────────────────────────────────────────
 
@@ -626,7 +619,7 @@ class TradingScheduler:
         if not ohlcv_daily:
             sim_log.push(symbol, "일봉 데이터 없음 — 스킵", "INFO")
             return
-        result, strategy_name = self._run_kis_strategies(ohlcv_daily, current_price)
+        result, strategy_name = self._run_kis_strategies(ohlcv_daily, current_price, symbol=symbol)
         if result.is_buy:
             sim_log.push(symbol, f"{strategy_name} — {result.reason} @ {current_price:,.0f}원", "BUY")
             await self._execute_kis_buy(symbol, current_price, result, strategy_name)
@@ -637,9 +630,18 @@ class TradingScheduler:
         self,
         ohlcv: list,
         current_price: float,
+        symbol: str = "",
     ) -> tuple[StrategyResult, str]:
         """Donchian 채널 앙상블 (주식)."""
         result = donchian_strategy.analyze(ohlcv, is_crypto=False)
+        if symbol:
+            import time
+            self._donchian_signals[symbol] = {
+                "signal": result.signal,
+                "reason": result.reason,
+                "price": current_price,
+                "ts": time.time(),
+            }
         return result, "donchian"
 
     async def _check_ml_gate(
@@ -1089,7 +1091,7 @@ class TradingScheduler:
         if _is_coin_night_risk():
             return
         ohlcv_daily = await upbit.get_ohlcv(ticker, interval="days", count=200)
-        result, strategy_name = self._run_upbit_strategies(ohlcv_daily, current_price)
+        result, strategy_name = self._run_upbit_strategies(ohlcv_daily, current_price, ticker=ticker)
         if result.is_buy:
             sim_log.push(ticker, f"{strategy_name} — {result.reason} @ {current_price:,.0f}원", "BUY")
             await self._execute_upbit_buy(ticker, current_price, result, strategy_name)
@@ -1100,9 +1102,18 @@ class TradingScheduler:
         self,
         ohlcv: list,
         current_price: float,
+        ticker: str = "",
     ) -> tuple[StrategyResult, str]:
         """Donchian 채널 앙상블 (코인)."""
         result = donchian_strategy.analyze(ohlcv, is_crypto=True)
+        if ticker:
+            import time
+            self._donchian_signals[ticker] = {
+                "signal": result.signal,
+                "reason": result.reason,
+                "price": current_price,
+                "ts": time.time(),
+            }
         return result, "donchian"
 
     async def _execute_upbit_buy(
@@ -1333,9 +1344,6 @@ class TradingScheduler:
         """매일 00:00 KST — 일일 초기화 (재설계 후 채워질 예정)."""
         logger.info("[일일리셋] 완료")
 
-    def get_agents_snapshot(self, active_only: bool = False) -> list[dict]:
-        """에이전트 스냅샷 — 재설계 후 Donchian 전략 상태로 교체 예정."""
-        return []
 
 
 # 싱글톤 인스턴스 — FastAPI main.py 에서 import 해서 사용

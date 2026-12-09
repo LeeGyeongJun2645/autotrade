@@ -55,14 +55,24 @@ async def insert_trade(
         logger.exception("[DB] 거래 기록 저장 실패: %s %s %s", exchange, side, symbol)
 
 
-async def get_trades(limit: int = 100, offset: int = 0) -> list[dict[str, Any]]:
+async def get_trades(
+    limit: int = 100,
+    offset: int = 0,
+    symbol: str | None = None,
+) -> list[dict[str, Any]]:
     try:
         async with connect_db() as db:
             db.row_factory = aiosqlite.Row
-            cursor = await db.execute(
-                "SELECT * FROM trades ORDER BY id DESC LIMIT ? OFFSET ?",
-                (limit, offset),
-            )
+            if symbol:
+                cursor = await db.execute(
+                    "SELECT * FROM trades WHERE symbol = ? ORDER BY id DESC LIMIT ? OFFSET ?",
+                    (symbol, limit, offset),
+                )
+            else:
+                cursor = await db.execute(
+                    "SELECT * FROM trades ORDER BY id DESC LIMIT ? OFFSET ?",
+                    (limit, offset),
+                )
             rows = await cursor.fetchall()
             return [dict(r) for r in rows]
     except Exception:
