@@ -752,12 +752,6 @@ async def get_all_loss_summary():
 
 # ── SSE 실시간 스트리밍 ──────────────────────────────────────────
 
-@app.get("/funding-arb/status", tags=["FundingArb"])
-async def get_funding_arb_status():
-    """펀딩레이트 차익거래 현재 포지션 목록."""
-    from backend.core.funding_arb import funding_arb
-    return {"positions": funding_arb.status()}
-
 
 @app.get("/stream", tags=["Stream"])
 async def stream(request: Request):
