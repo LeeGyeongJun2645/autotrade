@@ -1019,12 +1019,11 @@ class TradingScheduler:
         if not settings.upbit_access_key:
             return  # Upbit 키 미설정 시 전체 스킵
 
-        if not settings.is_paper:
-            for ticker in list(self._upbit_tickers):
-                try:
-                    await self._process_upbit_ticker(ticker)
-                except Exception:
-                    logger.exception("[Upbit][%s] 틱 처리 중 예외", ticker)
+        for ticker in list(self._upbit_tickers):
+            try:
+                await self._process_upbit_ticker(ticker)
+            except Exception:
+                logger.exception("[Upbit][%s] 틱 처리 중 예외", ticker)
 
 
     async def _process_upbit_ticker(self, ticker: str) -> None:
@@ -1122,8 +1121,13 @@ class TradingScheduler:
                 self._pending_buys.add(ticker)
 
             try:
-                balance = await upbit.get_balance()
-                krw = float(balance["krw"])
+                if settings.is_paper:
+                    # PAPER 모드: 가상 잔액 10M KRW 기준으로 시뮬레이션
+                    krw = 10_000_000.0
+                else:
+                    balance = await upbit.get_balance()
+                    krw = float(balance["krw"])
+
                 total_budget = krw * settings.max_position_ratio
                 amount_krw = total_budget * 0.40  # DCA 1차: 총 예산의 40%
 
@@ -1131,13 +1135,13 @@ class TradingScheduler:
                     logger.warning("[Upbit][%s] 매수 불가: 잔액 부족 (%.0f원)", ticker, krw)
                     return
 
-                # 실매매도 validate_order로 유효성 검사 (KIS와 동일 기준)
                 ok, reason = RiskManager.validate_order(krw, current_price, amount_krw / max(current_price, 1))
                 if not ok:
                     logger.warning("[Upbit][%s] 매수 불가: %s", ticker, reason)
                     return
 
-                await upbit.place_buy_order(ticker, amount_krw)
+                if not settings.is_paper:
+                    await upbit.place_buy_order(ticker, amount_krw)
 
                 # qty는 추정값 (실제 체결 수량은 주문 체결 후 확정됨)
                 qty = amount_krw / current_price
@@ -1194,7 +1198,8 @@ class TradingScheduler:
             if add_krw < 5_000:
                 return
 
-            await upbit.place_buy_order(ticker, add_krw)
+            if not settings.is_paper:
+                await upbit.place_buy_order(ticker, add_krw)
             add_qty = add_krw / current_price
             # 주문 체결 직후 — 락 안에서 원자적으로 포지션 갱신
             async with self._lock:
@@ -1233,7 +1238,8 @@ class TradingScheduler:
                 sell_qty = self._positions[ticker].qty * 0.40
             if sell_qty * current_price < 5_000:
                 return
-            await upbit.place_sell_order(ticker, sell_qty)
+            if not settings.is_paper:
+                await upbit.place_sell_order(ticker, sell_qty)
             profit_rate = (current_price - position.entry_price) / position.entry_price
             async with self._lock:
                 if ticker not in self._positions:
@@ -1276,8 +1282,9 @@ class TradingScheduler:
                 self._dca_state.pop(ticker, None)
                 self._partial_tp_state.pop(ticker, None)
 
-            await upbit.place_sell_order(ticker, position.qty)
-            _order_placed = True  # 이 시점부터 복구 불가
+            if not settings.is_paper:
+                await upbit.place_sell_order(ticker, position.qty)
+            _order_placed = True  # PAPER 모드에서도 복구 불가 처리로 통일
 
             profit_rate = (current_price - position.entry_price) / position.entry_price
             logger.info(
