@@ -23,6 +23,7 @@ from backend.core.risk_manager import Position, RiskManager
 from backend.core import sim_log
 from backend.models.trade import delete_position, insert_trade, load_all_positions, upsert_position
 from backend.strategies import StrategyResult
+from backend.strategies import donchian as donchian_strategy
 from backend.strategies import moving_average as ma_strategy
 from backend.strategies import rsi as rsi_strategy
 from backend.strategies import volatility_breakout as vb_strategy
@@ -587,14 +588,18 @@ class TradingScheduler:
                     self.remove_kis_symbol(symbol)
                 return
 
-            # MA/RSI 전략 청산 신호 확인 (5분봉)
+            # 전략 기반 청산 신호 확인 (일봉 — Donchian은 일봉 기준)
             _kis_pos_ohlcv: list[dict] | None = None
-            if position.strategy in ("moving_average", "rsi"):
-                _kis_pos_ohlcv = await kis.get_minute_ohlcv(symbol, interval_min=5, count=300)
-                sell = self._check_strategy_sell(_kis_pos_ohlcv, position.strategy)
-                if sell is not None and sell.is_sell:
-                    await self._execute_kis_sell(symbol, position, "STRATEGY_SELL", current_price)
-                    return
+            if position.strategy in ("donchian", "moving_average", "rsi"):
+                try:
+                    _kis_pos_ohlcv = await kis.get_daily_ohlcv(symbol, count=200)
+                except Exception:
+                    _kis_pos_ohlcv = None
+                if _kis_pos_ohlcv:
+                    sell = self._check_strategy_sell(_kis_pos_ohlcv, position.strategy)
+                    if sell is not None and sell.is_sell:
+                        await self._execute_kis_sell(symbol, position, "STRATEGY_SELL", current_price)
+                        return
 
             # DCA 2/3차 추가매수 체크 (가격 하락 + RSI 과매도 동시 충족 시만)
             dca = self._dca_state.get(symbol)
@@ -613,27 +618,18 @@ class TradingScheduler:
                     await self._execute_kis_dca_add(symbol, current_price, position, 3, 0.25)
             return
 
-        # ── 포지션 없음: 매수 신호 탐색 (5분봉 전략 + 15분봉 ML 게이트) ──
-        ohlcv_5min = await kis.get_minute_ohlcv(symbol, interval_min=5, count=300)
-        result, strategy_name = self._run_kis_strategies(ohlcv_5min, current_price)
+        # ── 포지션 없음: 매수 신호 탐색 (일봉 Donchian 앙상블) ──
+        try:
+            ohlcv_daily = await kis.get_daily_ohlcv(symbol, count=200)
+        except Exception:
+            ohlcv_daily = []
+        if not ohlcv_daily:
+            sim_log.push(symbol, "일봉 데이터 없음 — 스킵", "INFO")
+            return
+        result, strategy_name = self._run_kis_strategies(ohlcv_daily, current_price)
         if result.is_buy:
-            try:
-                ohlcv_ml = await kis.get_minute_ohlcv(symbol, interval_min=15, count=200)
-            except Exception:
-                ohlcv_ml = ohlcv_5min
-            try:
-                _ohlcv_60m = await kis.get_minute_ohlcv(symbol, interval_min=60, count=200)
-            except Exception:
-                _ohlcv_60m = ohlcv_ml
-            ml_ok = await self._check_ml_gate(
-                symbol, ohlcv_ml, market="stock",
-                ohlcv_by_interval={15: ohlcv_ml, 60: _ohlcv_60m},
-            )
-            if ml_ok:
-                sim_log.push(symbol, f"{strategy_name}+5분봉ML — {result.reason} @ {current_price:,.0f}원", "BUY")
-                await self._execute_kis_buy(symbol, current_price, result, strategy_name)
-            else:
-                sim_log.push(symbol, f"{strategy_name} 신호 있으나 ML 차단 @ {current_price:,.0f}원", "INFO")
+            sim_log.push(symbol, f"{strategy_name} — {result.reason} @ {current_price:,.0f}원", "BUY")
+            await self._execute_kis_buy(symbol, current_price, result, strategy_name)
         else:
             sim_log.push(symbol, f"분석 완료 — 신호없음 @ {current_price:,.0f}원", "INFO")
 
@@ -642,22 +638,9 @@ class TradingScheduler:
         ohlcv: list,
         current_price: float,
     ) -> tuple[StrategyResult, str]:
-        """전략 우선순위: 변동성 돌파 → MA 크로스 → RSI."""
-        result = vb_strategy.analyze(ohlcv, current_price, k=settings.volatility_k)
-        if result.is_buy:
-            return result, "volatility_breakout"
-
-        result = ma_strategy.analyze(ohlcv, ma_short=settings.ma_short, ma_long=settings.ma_long)
-        if result.is_buy:
-            return result, "moving_average"
-
-        result = rsi_strategy.analyze(
-            ohlcv,
-            period=settings.rsi_period,
-            oversold=settings.rsi_oversold,
-            overbought=settings.rsi_overbought,
-        )
-        return result, "rsi"
+        """Donchian 채널 앙상블 (주식)."""
+        result = donchian_strategy.analyze(ohlcv, is_crypto=False)
+        return result, "donchian"
 
     async def _check_ml_gate(
         self,
@@ -674,7 +657,10 @@ class TradingScheduler:
         ohlcv: list,
         strategy: str,
     ) -> StrategyResult | None:
-        """보유 포지션의 전략 기반 청산 신호 확인 (MA 데드크로스 / RSI 과매수)."""
+        """보유 포지션의 전략 기반 청산 신호 확인."""
+        if strategy == "donchian":
+            is_crypto = strategy.endswith("_coin") or True  # 코인/주식 모두 Donchian 사용
+            return donchian_strategy.analyze(ohlcv, is_crypto=is_crypto)
         if strategy == "moving_average":
             return ma_strategy.analyze(ohlcv, ma_short=settings.ma_short, ma_long=settings.ma_long)
         if strategy == "rsi":
@@ -1061,25 +1047,32 @@ class TradingScheduler:
                 await self._execute_upbit_partial_sell(ticker, position, current_price)
 
 
-            # MA/RSI 전략 기반 청산 (5분봉) — DCA보다 먼저 체크 (청산 시 DCA 스킵)
+            # Donchian 전략 기반 청산 (일봉) — DCA보다 먼저 체크
             _upbit_pos_ohlcv: list[dict] | None = None
-            if position.strategy in ("moving_average", "rsi"):
-                _upbit_pos_ohlcv = await upbit.get_ohlcv(ticker, interval="minutes/5", count=300)
-                sell = self._check_strategy_sell(_upbit_pos_ohlcv, position.strategy)
-                if sell is not None and sell.is_sell:
-                    await self._execute_upbit_sell(ticker, position, "STRATEGY_SELL", current_price)
-                    return
+            if position.strategy in ("donchian", "moving_average", "rsi"):
+                try:
+                    _upbit_pos_ohlcv = await upbit.get_ohlcv(ticker, interval="days", count=200)
+                except Exception:
+                    _upbit_pos_ohlcv = None
+                if _upbit_pos_ohlcv:
+                    sell = self._check_strategy_sell(_upbit_pos_ohlcv, position.strategy)
+                    if sell is not None and sell.is_sell:
+                        await self._execute_upbit_sell(ticker, position, "STRATEGY_SELL", current_price)
+                        return
 
             # DCA 2/3차 추가 매수 체크 (가격 하락 + RSI 과매도 동시 충족 시만)
             dca = self._dca_state.get(ticker)
             if dca:
                 drop = (current_price - position.entry_price) / position.entry_price
+                _upbit_5m: list[dict] = []
                 if _upbit_pos_ohlcv is None:
                     try:
-                        _upbit_pos_ohlcv = await upbit.get_ohlcv(ticker, interval="minutes/5", count=50)
+                        _upbit_5m = await upbit.get_ohlcv(ticker, interval="minutes/5", count=50)
                     except Exception:
-                        _upbit_pos_ohlcv = []
-                _rsi = self._quick_rsi(_upbit_pos_ohlcv)
+                        pass
+                else:
+                    _upbit_5m = _upbit_pos_ohlcv
+                _rsi = self._quick_rsi(_upbit_5m)
                 _oversold = _rsi < 40
                 if dca["stage"] == 1 and drop <= -0.015 and _oversold:
                     async with self._lock:
@@ -1093,30 +1086,14 @@ class TradingScheduler:
                     await self._execute_upbit_dca_add(ticker, current_price, position, 3, 0.25)
             return
 
-        # ── 포지션 없음: 매수 신호 탐색 (5분봉) ──
-        # 실매매에도 야간 고위험 시간대 차단 적용 (가상매매 _agent_execute와 동일 기준)
+        # ── 포지션 없음: 매수 신호 탐색 (일봉 Donchian 앙상블) ──
         if _is_coin_night_risk():
             return
-        ohlcv_5min = await upbit.get_ohlcv(ticker, interval="minutes/5", count=300)
-        result, strategy_name = self._run_upbit_strategies(ohlcv_5min, current_price)
+        ohlcv_daily = await upbit.get_ohlcv(ticker, interval="days", count=200)
+        result, strategy_name = self._run_upbit_strategies(ohlcv_daily, current_price)
         if result.is_buy:
-            try:
-                ohlcv_ml = await upbit.get_ohlcv(ticker, interval="minutes/60", count=200)
-            except Exception:
-                ohlcv_ml = ohlcv_5min
-            try:
-                _ohlcv_15m = await upbit.get_ohlcv(ticker, interval="minutes/15", count=200)
-            except Exception:
-                _ohlcv_15m = ohlcv_ml
-            ml_ok = await self._check_ml_gate(
-                ticker, ohlcv_ml, market="coin",
-                ohlcv_by_interval={15: _ohlcv_15m, 60: ohlcv_ml},
-            )
-            if ml_ok:
-                sim_log.push(ticker, f"{strategy_name}+5분봉ML — {result.reason} @ {current_price:,.0f}원", "BUY")
-                await self._execute_upbit_buy(ticker, current_price, result, strategy_name)
-            else:
-                sim_log.push(ticker, f"{strategy_name} 신호 있으나 ML 차단 @ {current_price:,.0f}원", "INFO")
+            sim_log.push(ticker, f"{strategy_name} — {result.reason} @ {current_price:,.0f}원", "BUY")
+            await self._execute_upbit_buy(ticker, current_price, result, strategy_name)
         else:
             sim_log.push(ticker, f"분석 완료 — 신호없음 @ {current_price:,.0f}원", "INFO")
 
@@ -1125,21 +1102,9 @@ class TradingScheduler:
         ohlcv: list,
         current_price: float,
     ) -> tuple[StrategyResult, str]:
-        """코인: MA 크로스 → RSI.
-
-        변동성 돌파는 EOD 강제 매도가 필요한 전략이라 코인(24/7)에 부적합하므로 제외.
-        """
-        result = ma_strategy.analyze(ohlcv, ma_short=settings.ma_short, ma_long=settings.ma_long)
-        if result.is_buy:
-            return result, "moving_average"
-
-        result = rsi_strategy.analyze(
-            ohlcv,
-            period=settings.rsi_period,
-            oversold=settings.rsi_oversold,
-            overbought=settings.rsi_overbought,
-        )
-        return result, "rsi"
+        """Donchian 채널 앙상블 (코인)."""
+        result = donchian_strategy.analyze(ohlcv, is_crypto=True)
+        return result, "donchian"
 
     async def _execute_upbit_buy(
         self,
