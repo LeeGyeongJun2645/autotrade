@@ -135,10 +135,10 @@ class TickerRequest(BaseModel):
 
 
 class BacktestRequest(BaseModel):
-    strategy: Literal["volatility_breakout", "moving_average", "rsi"]
+    strategy: Literal["volatility_breakout", "moving_average", "rsi", "donchian"]
     symbol: str | None = None
     ticker: str | None = None
-    count: int = Field(default=120, ge=1, le=2000)
+    count: int = Field(default=200, ge=1, le=2000)  # donchian 최대 기간 110 + 버퍼
     initial_cash: float = Field(default=10_000_000, gt=0)
 
 

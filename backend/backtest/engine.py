@@ -205,12 +205,62 @@ class _RSIStrategy(_BaseStrategy):
                     self._order = self.buy(size=size)
 
 
+# ── Donchian 채널 앙상블 전략 ────────────────────────────────────
+
+class _DonchianStrategy(_BaseStrategy):
+    """Donchian 채널 앙상블 추세추종 전략 (SSRN 5209907).
+
+    다중 채널 너비 앙상블:
+      - 코인: [10, 20, 55]  / 주식: [20, 55, 110]
+    BUY : 과반수 채널에서 close > N봉 최고가 (직전 N봉 기준)
+    SELL: 과반수 채널에서 close < N/2봉 최저가 (직전 N/2봉 기준)
+    """
+
+    params = (
+        ("periods", (20, 55, 110)),  # is_crypto=True이면 run_backtest에서 override
+    )
+
+    def next(self) -> None:
+        if self._order:
+            return
+
+        close = self.data.close[0]
+        buy_votes = 0
+        sell_votes = 0
+
+        for period in self.params.periods:
+            if len(self.data) < period + 1:
+                continue
+            # 직전 period봉 최고가 (현재봉 제외)
+            upper = max(self.data.high[-i] for i in range(1, period + 1))
+            exit_period = max(period // 2, 5)
+            lower = min(self.data.low[-i] for i in range(1, exit_period + 1))
+
+            if close > upper:
+                buy_votes += 1
+            elif close < lower:
+                sell_votes += 1
+
+        n = len(self.params.periods)
+        threshold = n / 2
+
+        if self.position:
+            if self._is_stop_loss() or sell_votes > threshold:
+                self._order = self.close()
+        else:
+            if buy_votes > threshold:
+                size = self._calc_size(close)
+                if size > 0:
+                    self._order = self.buy(size=size)
+
+
 # ── 전략 레지스트리 ──────────────────────────────────────────────
 
 _STRATEGY_MAP: dict[str, type[_BaseStrategy]] = {
     "volatility_breakout": _VBStrategy,
     "moving_average": _MAStrategy,
     "rsi": _RSIStrategy,
+    "donchian": _DonchianStrategy,
 }
 
 SUPPORTED_STRATEGIES = list(_STRATEGY_MAP)
@@ -233,6 +283,9 @@ def _strategy_params(strategy_name: str, is_crypto: bool = False) -> dict[str, A
             "rsi_oversold": settings.rsi_oversold,
             "rsi_overbought": settings.rsi_overbought,
         }
+    if strategy_name == "donchian":
+        # SSRN 5209907 권장 기간: 코인 [10,20,55] / 주식 [20,55,110]
+        return {"periods": (10, 20, 55) if is_crypto else (20, 55, 110)}
     return {}
 
 
@@ -250,7 +303,8 @@ def run_backtest(
     Args:
         ohlcv_list:    OHLCV 데이터 (최신 날짜가 앞, 내림차순)
                        MA: 최소 61개 / RSI: 최소 15개 / VB: 최소 2개
-        strategy_name: 'volatility_breakout' | 'moving_average' | 'rsi'
+                       Donchian: 최소 111개 (주식 최대 기간 110 + 1)
+        strategy_name: 'volatility_breakout' | 'moving_average' | 'rsi' | 'donchian'
         initial_cash:  초기 자본금 (기본 1,000만원)
         commission:    편도 수수료율 (기본 0.015%, 세금 별도)
 
