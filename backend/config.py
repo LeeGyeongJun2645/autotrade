@@ -65,6 +65,9 @@ class Settings(BaseSettings):
     # ── Rate Limit ───────────────────────────────────────────────
     kis_rate_limit_per_sec: int = 18
 
+    # ── 관리자 API 키 (대시보드 → 민감 엔드포인트 보호) ───────────────
+    admin_api_key: Optional[str] = None  # .env ADMIN_API_KEY=xxxxx
+
     # ── FastAPI 서버 ─────────────────────────────────────────────
     api_host: str = "0.0.0.0"
     api_port: int = 8000

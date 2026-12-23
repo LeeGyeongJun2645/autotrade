@@ -35,7 +35,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Literal
 
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, HTTPException, Header, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
@@ -131,6 +131,17 @@ app.add_middleware(
 )
 
 
+# ── 관리자 인증 의존성 ───────────────────────────────────────────
+
+async def require_admin(x_admin_token: str | None = Header(default=None)) -> None:
+    """ADMIN_API_KEY가 설정된 경우 X-Admin-Token 헤더 검증."""
+    key = settings.admin_api_key
+    if not key:
+        return  # 키 미설정 시 보호 비활성화 (개발 환경)
+    if x_admin_token != key:
+        raise HTTPException(status_code=401, detail="인증 필요 — X-Admin-Token 헤더를 확인하세요.")
+
+
 # ── 요청 모델 ────────────────────────────────────────────────────
 
 class SymbolRequest(BaseModel):
@@ -178,7 +189,7 @@ async def get_mode():
 
 # ── 잔고 조회 ────────────────────────────────────────────────────
 
-@app.get("/balance/kis", tags=["Balance"])
+@app.get("/balance/kis", tags=["Balance"], dependencies=[Depends(require_admin)])
 async def get_kis_balance():
     """KIS 주문 가능 예수금 + 보유 종목 조회."""
     try:
@@ -187,7 +198,7 @@ async def get_kis_balance():
         raise HTTPException(status_code=502, detail=str(e)) from e
 
 
-@app.get("/balance/upbit", tags=["Balance"])
+@app.get("/balance/upbit", tags=["Balance"], dependencies=[Depends(require_admin)])
 async def get_upbit_balance():
     """업비트 KRW 잔고 + 보유 코인 조회."""
     if not settings.upbit_access_key:
@@ -256,7 +267,7 @@ async def get_symbols():
     }
 
 
-@app.post("/symbols/kis", status_code=201, tags=["Symbols"])
+@app.post("/symbols/kis", status_code=201, tags=["Symbols"], dependencies=[Depends(require_admin)])
 async def add_kis_symbol(body: SymbolRequest):
     """KIS 감시 종목 추가.
 
@@ -266,21 +277,21 @@ async def add_kis_symbol(body: SymbolRequest):
     return {"added": body.symbol, "kis_symbols": scheduler._kis_symbols}
 
 
-@app.delete("/symbols/kis/{symbol}", tags=["Symbols"])
+@app.delete("/symbols/kis/{symbol}", tags=["Symbols"], dependencies=[Depends(require_admin)])
 async def remove_kis_symbol(symbol: str):
     """KIS 감시 종목 삭제 (보유 포지션은 유지됨)."""
     scheduler.remove_kis_symbol(symbol)
     return {"removed": symbol, "kis_symbols": scheduler._kis_symbols}
 
 
-@app.post("/symbols/upbit", status_code=201, tags=["Symbols"])
+@app.post("/symbols/upbit", status_code=201, tags=["Symbols"], dependencies=[Depends(require_admin)])
 async def add_upbit_ticker(body: TickerRequest):
     """업비트 감시 티커 추가."""
     scheduler.add_upbit_ticker(body.ticker)
     return {"added": body.ticker, "upbit_tickers": scheduler._upbit_tickers}
 
 
-@app.delete("/symbols/upbit/{ticker}", tags=["Symbols"])
+@app.delete("/symbols/upbit/{ticker}", tags=["Symbols"], dependencies=[Depends(require_admin)])
 async def remove_upbit_ticker(ticker: str):
     """업비트 감시 티커 삭제 (보유 포지션은 유지됨)."""
     scheduler.remove_upbit_ticker(ticker)
@@ -388,7 +399,7 @@ async def scheduler_status():
     }
 
 
-@app.post("/scheduler/start", tags=["Scheduler"])
+@app.post("/scheduler/start", tags=["Scheduler"], dependencies=[Depends(require_admin)])
 async def start_scheduler():
     """스케줄러 시작. 이미 실행 중이면 현재 상태 반환."""
     if scheduler._scheduler.running:
@@ -397,7 +408,7 @@ async def start_scheduler():
     return {"status": "started"}
 
 
-@app.post("/scheduler/stop", tags=["Scheduler"])
+@app.post("/scheduler/stop", tags=["Scheduler"], dependencies=[Depends(require_admin)])
 async def stop_scheduler():
     """스케줄러 중지. 실행 중인 포지션은 유지됨 (주문 중단만)."""
     scheduler.stop()
