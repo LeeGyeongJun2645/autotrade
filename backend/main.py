@@ -46,6 +46,7 @@ from backend.api import kis, telegram, upbit
 from backend.backtest.engine import SUPPORTED_STRATEGIES, run_backtest
 from backend.config import settings
 from backend.core.daily_report import send_daily_report
+from backend.core.paper_ledger import get_paper_balance, init_paper_ledger
 from backend.core.scheduler import scheduler
 from backend.core import sim_log
 from backend.db.database import init_db
@@ -95,6 +96,7 @@ logger = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(app: FastAPI):  # noqa: ARG001
     await init_db()
+    await init_paper_ledger()
     await scheduler.restore_positions()
     scheduler.start()
     logger.info("AutoTrade 서버 시작 (모드: %s)", settings.trade_mode)
@@ -289,8 +291,68 @@ async def remove_upbit_ticker(ticker: str):
 
 @app.get("/strategy/signals", tags=["Strategy"])
 async def get_strategy_signals():
-    """최근 Donchian 앙상블 신호 스냅샷 반환 (틱마다 갱신)."""
-    return scheduler.get_donchian_signals()
+    """Donchian 앙상블 신호 스냅샷 — 코인별 9기간 중 n개 롱 + 트레일링 스탑 + 목표 비중."""
+    raw = scheduler.get_donchian_signals()
+    universe = scheduler.get_universe_tickers()
+    total_universe = len(universe)
+
+    formatted: dict[str, dict] = {}
+    for ticker, cache in raw.items():
+        buy_v = cache.get("buy_votes", 0)
+        total_p = cache.get("total_periods", 9)
+        trail = cache.get("trailing_stop")
+        price = cache.get("price", 0)
+        # 목표 비중: buy_votes / total_periods 비례 (최대 20%)
+        target_weight = round(buy_v / total_p * 20, 1) if total_p else 0.0
+        formatted[ticker] = {
+            "signal":        cache.get("signal"),
+            "summary":       f"{total_p}개 중 {buy_v}개 롱",
+            "buy_votes":     buy_v,
+            "sell_votes":    cache.get("sell_votes", 0),
+            "total_periods": total_p,
+            "trailing_stop": trail,
+            "trailing_stop_pct": round((price - trail) / trail * 100, 2) if trail and trail > 0 else None,
+            "target_weight_pct": target_weight,
+            "price":         price,
+            "reason":        cache.get("reason"),
+            "ts":            cache.get("ts"),
+        }
+    return {
+        "universe_count": total_universe,
+        "signal_count":   len(formatted),
+        "signals":        formatted,
+    }
+
+
+@app.get("/universe", tags=["Strategy"])
+async def get_universe():
+    """유니버스 목록 + 거래대금 근거 반환."""
+    tickers = scheduler.get_universe_tickers()
+    try:
+        ticker_markets = await upbit.get_ticker_info(tickers)
+    except Exception:
+        ticker_markets = {}
+    items = []
+    for t in tickers:
+        info = ticker_markets.get(t, {})
+        items.append({
+            "ticker":           t,
+            "acc_trade_price_24h": info.get("acc_trade_price_24h"),
+            "market":           info.get("market", t),
+        })
+    items.sort(key=lambda x: x["acc_trade_price_24h"] or 0, reverse=True)
+    return {"count": len(items), "universe": items}
+
+
+# ── 페이퍼 원장 ─────────────────────────────────────────────────
+
+@app.get("/paper/balance", tags=["Paper"])
+async def get_paper_balance_endpoint():
+    """PAPER 모드 원장 잔고 — 초기자본·현재잔액·손익 (페이퍼 원장 기준)."""
+    try:
+        return await get_paper_balance()
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=str(e)) from e
 
 
 # ── 거래 내역 ────────────────────────────────────────────────────

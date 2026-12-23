@@ -365,6 +365,10 @@ class TradingScheduler:
         """최근 Donchian 앙상블 신호 스냅샷 반환."""
         return dict(self._donchian_signals)
 
+    def get_universe_tickers(self) -> list[str]:
+        """현재 감시 중인 유니버스 티커 목록 반환."""
+        return list(self._upbit_tickers)
+
     # ── 스케줄러 생명주기 ──────────────────────────────────────────
 
     async def restore_positions(self) -> None:
@@ -647,12 +651,7 @@ class TradingScheduler:
         result = donchian_strategy.analyze(ohlcv, is_crypto=False)
         if symbol:
             import time
-            self._donchian_signals[symbol] = {
-                "signal": result.signal,
-                "reason": result.reason,
-                "price": current_price,
-                "ts": time.time(),
-            }
+            self._donchian_signals[symbol] = self._build_signal_cache(result, current_price)
         return result, "donchian"
 
     async def _check_ml_gate(
@@ -1109,6 +1108,26 @@ class TradingScheduler:
         else:
             sim_log.push(ticker, f"분석 완료 — 신호없음 @ {current_price:,.0f}원", "INFO")
 
+    @staticmethod
+    def _build_signal_cache(result: StrategyResult, price: float) -> dict:
+        """Donchian 신호를 UI 표시용 캐시 형태로 변환."""
+        import time as _time
+        meta = result.metadata or {}
+        periods = meta.get("periods", [])
+        mid_prices = meta.get("mid_prices", {})
+        active_mids = [v for v in mid_prices.values() if v > 0]
+        return {
+            "signal":        result.signal,
+            "reason":        result.reason,
+            "price":         price,
+            "ts":            _time.time(),
+            "buy_votes":     meta.get("buy_votes", 0),
+            "sell_votes":    meta.get("sell_votes", 0),
+            "total_periods": len(periods),
+            "mid_prices":    {str(k): v for k, v in mid_prices.items()},
+            "trailing_stop": round(sum(active_mids) / len(active_mids)) if active_mids else None,
+        }
+
     def _run_upbit_strategies(
         self,
         ohlcv: list,
@@ -1118,13 +1137,7 @@ class TradingScheduler:
         """Donchian 채널 앙상블 (코인)."""
         result = donchian_strategy.analyze(ohlcv, is_crypto=True)
         if ticker:
-            import time
-            self._donchian_signals[ticker] = {
-                "signal": result.signal,
-                "reason": result.reason,
-                "price": current_price,
-                "ts": time.time(),
-            }
+            self._donchian_signals[ticker] = self._build_signal_cache(result, current_price)
         return result, "donchian"
 
     async def _execute_upbit_buy(

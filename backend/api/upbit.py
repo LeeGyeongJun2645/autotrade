@@ -371,6 +371,34 @@ async def get_prices_batch(tickers: list[str]) -> dict[str, float]:
         return {}
 
 
+# ── 배치 티커 정보 조회 (유니버스 거래대금 근거용) ─────────────────
+
+async def get_ticker_info(tickers: list[str]) -> dict[str, dict]:
+    """여러 티커의 현재가·거래대금 정보 한번에 조회.
+
+    Returns:
+        {ticker: {"market": str, "acc_trade_price_24h": float, "trade_price": float}}
+    """
+    if not tickers:
+        return {}
+    markets = ",".join(tickers)
+    try:
+        async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+            resp = await client.get(f"{_BASE}/ticker", params={"markets": markets})
+            resp.raise_for_status()
+            return {
+                item["market"]: {
+                    "market":               item["market"],
+                    "acc_trade_price_24h":  float(item.get("acc_trade_price_24h") or 0),
+                    "trade_price":          float(item.get("trade_price") or 0),
+                }
+                for item in resp.json()
+            }
+    except Exception as e:
+        logger.warning("[Upbit] 배치 티커정보 조회 실패: %s", e)
+        return {}
+
+
 # ── 호가창 조회 (공개) ───────────────────────────────────────────
 
 async def get_orderbook(ticker: str) -> dict[str, Any]:

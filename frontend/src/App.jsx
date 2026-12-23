@@ -5,13 +5,10 @@ import Dashboard from './components/Dashboard.jsx'
 import StrategyControl from './components/StrategyControl.jsx'
 import TradeHistory from './components/TradeHistory.jsx'
 import ChartView from './components/ChartView.jsx'
-import AgentDashboard from './components/AgentDashboard.jsx'
-import NewsBanner from './components/NewsBanner.jsx'
 
 const TABS = [
   { id: 'dashboard', label: '대시보드' },
   { id: 'chart',     label: '차트·시뮬' },
-  { id: 'agents',    label: 'AI 경쟁' },
   { id: 'strategy',  label: '전략 관리' },
   { id: 'backtest',  label: '백테스트' },
 ]
@@ -26,9 +23,6 @@ export default function App() {
       .then((d) => setMode(d.mode))
       .catch(() => setMode('UNKNOWN'))
   }, [])
-
-  // 뉴스 배너는 대시보드·에이전트 탭에서만 표시
-  const showBanners = tab === 'dashboard' || tab === 'agents'
 
   return (
     <div className="min-h-screen bg-gray-900 text-gray-100">
@@ -63,34 +57,12 @@ export default function App() {
         </div>
       </header>
 
-      {showBanners ? (
-        /* 3-column 레이아웃: [코인뉴스] | [메인] | [주식/DART] */
-        <div className="max-w-screen-2xl mx-auto flex gap-0" style={{ minHeight: 'calc(100vh - 57px)' }}>
-
-          {/* 왼쪽 — 코인 뉴스 */}
-          <aside className="w-64 shrink-0 sticky top-[57px] self-start" style={{ height: 'calc(100vh - 57px)' }}>
-            <NewsBanner side="left" defaultCategory="coin" />
-          </aside>
-
-          {/* 메인 콘텐츠 */}
-          <main className="flex-1 min-w-0 px-4 py-6">
-            {tab === 'dashboard' && <Dashboard sse={sse} />}
-            {tab === 'agents'    && <AgentDashboard agents={sse.agents} />}
-          </main>
-
-          {/* 오른쪽 — 주식·DART */}
-          <aside className="w-64 shrink-0 sticky top-[57px] self-start" style={{ height: 'calc(100vh - 57px)' }}>
-            <NewsBanner side="right" defaultCategory="stock" />
-          </aside>
-        </div>
-      ) : (
-        /* 단일 컬럼 레이아웃 */
-        <main className="max-w-6xl mx-auto px-6 py-6">
-          {tab === 'chart'    && <ChartView sse={sse} />}
-          {tab === 'strategy' && <StrategyControl />}
-          {tab === 'backtest' && <TradeHistory />}
-        </main>
-      )}
+      <main className="max-w-6xl mx-auto px-6 py-6">
+        {tab === 'dashboard' && <Dashboard sse={sse} />}
+        {tab === 'chart'     && <ChartView sse={sse} />}
+        {tab === 'strategy'  && <StrategyControl />}
+        {tab === 'backtest'  && <TradeHistory />}
+      </main>
     </div>
   )
 }

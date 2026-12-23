@@ -117,6 +117,17 @@ async def init_db() -> None:
         await db.execute(_CREATE_AGENT_POSITIONS)
         await db.execute(_CREATE_AGENT_STATS)
         await db.execute(_CREATE_PORTFOLIO_SNAPSHOTS)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS paper_ledger (
+                id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%S', 'now', 'localtime')),
+                type       TEXT    NOT NULL,
+                symbol     TEXT,
+                amount     REAL    NOT NULL,
+                balance    REAL    NOT NULL,
+                note       TEXT
+            )
+        """)
         # 기존 DB migration: 누락 컬럼 추가 (OperationalError = 이미 존재, 그 외는 재발생)
         _migrations = [
             "ALTER TABLE agent_stats ADD COLUMN is_active       INTEGER DEFAULT 1",

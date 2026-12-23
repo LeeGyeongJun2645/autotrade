@@ -3,6 +3,12 @@ import { api } from '../api.js'
 
 const fmt = (n) => Number(Math.round(n)).toLocaleString('ko-KR')
 const sign = (n) => n >= 0 ? '+' : ''
+const fmtB = (n) => {
+  if (n == null) return '—'
+  if (n >= 1e12) return `${(n / 1e12).toFixed(1)}조`
+  if (n >= 1e8)  return `${(n / 1e8).toFixed(0)}억`
+  return `${fmt(n)}원`
+}
 
 function BalanceCard({ title, children }) {
   return (
@@ -22,13 +28,178 @@ function Stat({ label, value, color = 'text-white' }) {
   )
 }
 
-function ProfitBadge({ rate }) {
-  const pct = (rate * 100).toFixed(2)
-  const positive = rate >= 0
+// ── 페이퍼 원장 카드 ─────────────────────────────────────────────
+function PaperLedgerCard() {
+  const [data, setData] = useState(null)
+
+  useEffect(() => {
+    const load = async () => {
+      try { setData(await api.get('/paper/balance')) } catch { /* ignore */ }
+    }
+    load()
+    const id = setInterval(load, 30_000)
+    return () => clearInterval(id)
+  }, [])
+
+  if (!data) return null
+  const pnlColor = data.pnl >= 0 ? 'text-green-400' : 'text-red-400'
+
   return (
-    <span className={`text-xs font-mono px-2 py-0.5 rounded ${positive ? 'bg-green-900 text-green-300' : 'bg-red-900 text-red-300'}`}>
-      {positive ? '+' : ''}{pct}%
-    </span>
+    <BalanceCard title="PAPER 원장 (초기자본 1,000,000원)">
+      <Stat label="초기자본"   value={`${fmt(data.initial)}원`} />
+      <Stat label="현재잔액"   value={`${fmt(data.balance)}원`} color="text-blue-300" />
+      <Stat label="손익"       value={`${sign(data.pnl)}${fmt(Math.abs(data.pnl))}원`} color={pnlColor} />
+      <Stat label="손익률"     value={`${sign(data.pnl_pct)}${data.pnl_pct?.toFixed(4)}%`} color={pnlColor} />
+      <Stat label="거래건수"   value={`${data.records}건`} />
+    </BalanceCard>
+  )
+}
+
+// ── Donchian 신호 패널 ───────────────────────────────────────────
+function DonchianSignals() {
+  const [data, setData] = useState(null)
+
+  useEffect(() => {
+    const load = async () => {
+      try { setData(await api.get('/strategy/signals')) } catch { /* ignore */ }
+    }
+    load()
+    const id = setInterval(load, 10_000)
+    return () => clearInterval(id)
+  }, [])
+
+  if (!data) return (
+    <div className="bg-gray-800 rounded-xl border border-gray-700 p-5">
+      <p className="text-gray-500 text-sm">신호 로딩 중...</p>
+    </div>
+  )
+
+  const signals = Object.entries(data.signals || {})
+
+  return (
+    <div className="bg-gray-800 rounded-xl border border-gray-700 overflow-hidden">
+      <div className="px-5 py-4 border-b border-gray-700 flex items-center justify-between">
+        <div className="flex items-center gap-2">
+          <span className="font-semibold">Donchian 앙상블 신호</span>
+          <span className="text-xs text-gray-500">유니버스 {data.universe_count}개 · 10초 갱신</span>
+        </div>
+      </div>
+
+      {signals.length === 0 ? (
+        <p className="text-gray-500 text-sm text-center py-8">신호 없음 — 스케줄러 실행 대기 중</p>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="text-gray-400 text-xs border-b border-gray-700">
+                {['티커', '요약', '매수/전체', '트레일링 스탑', '스탑과의 거리', '목표 비중', '신호'].map(h => (
+                  <th key={h} className="text-left px-4 py-2 font-medium whitespace-nowrap">{h}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {signals.map(([ticker, s]) => {
+                const isBuy  = s.signal === 'BUY'
+                const isSell = s.signal === 'SELL'
+                return (
+                  <tr key={ticker} className="border-b border-gray-700/40 hover:bg-gray-700/20">
+                    <td className="px-4 py-2 font-mono font-semibold text-white">{ticker.replace('KRW-', '')}</td>
+                    <td className="px-4 py-2 text-xs text-gray-300">{s.summary}</td>
+                    <td className="px-4 py-2">
+                      <div className="flex items-center gap-1">
+                        <div className="w-16 h-1.5 bg-gray-700 rounded-full overflow-hidden">
+                          <div
+                            className="h-full bg-green-500 rounded-full"
+                            style={{ width: `${(s.buy_votes / s.total_periods) * 100}%` }}
+                          />
+                        </div>
+                        <span className="font-mono text-xs text-gray-300">{s.buy_votes}/{s.total_periods}</span>
+                      </div>
+                    </td>
+                    <td className="px-4 py-2 font-mono text-xs text-yellow-300">
+                      {s.trailing_stop ? `${fmt(Math.round(s.trailing_stop))}원` : '—'}
+                    </td>
+                    <td className={`px-4 py-2 font-mono text-xs ${
+                      s.trailing_stop_pct != null
+                        ? s.trailing_stop_pct > 0 ? 'text-green-400' : 'text-red-400'
+                        : 'text-gray-500'
+                    }`}>
+                      {s.trailing_stop_pct != null ? `${sign(s.trailing_stop_pct)}${s.trailing_stop_pct.toFixed(2)}%` : '—'}
+                    </td>
+                    <td className="px-4 py-2 font-mono text-xs text-indigo-300">
+                      {s.target_weight_pct != null ? `${s.target_weight_pct}%` : '—'}
+                    </td>
+                    <td className="px-4 py-2">
+                      <span className={`text-xs font-semibold px-2 py-0.5 rounded border
+                        ${isBuy  ? 'bg-green-900/60 text-green-300 border-green-700'
+                        : isSell ? 'bg-red-900/60 text-red-300 border-red-700'
+                        :          'bg-gray-700 text-gray-400 border-gray-600'}`}>
+                        {isBuy ? '매수' : isSell ? '매도' : '관망'}
+                      </span>
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  )
+}
+
+// ── 유니버스 패널 ────────────────────────────────────────────────
+function UniversePanel() {
+  const [data, setData] = useState(null)
+  const [open, setOpen] = useState(false)
+
+  useEffect(() => {
+    if (!open) return
+    const load = async () => {
+      try { setData(await api.get('/universe')) } catch { /* ignore */ }
+    }
+    load()
+  }, [open])
+
+  return (
+    <div className="bg-gray-800 rounded-xl border border-gray-700">
+      <button
+        onClick={() => setOpen(v => !v)}
+        className="w-full px-5 py-4 flex items-center justify-between text-left"
+      >
+        <span className="font-semibold text-sm">유니버스 선정 목록 (거래대금 기준 상위 20개)</span>
+        <span className="text-gray-400 text-xs">{open ? '닫기 ▲' : '펼치기 ▼'}</span>
+      </button>
+
+      {open && (
+        <div className="border-t border-gray-700 overflow-x-auto">
+          {!data ? (
+            <p className="text-gray-500 text-sm text-center py-6">로딩 중...</p>
+          ) : (
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="text-gray-400 text-xs border-b border-gray-700">
+                  <th className="text-left px-4 py-2">#</th>
+                  <th className="text-left px-4 py-2">티커</th>
+                  <th className="text-right px-4 py-2">24h 거래대금</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.universe.map((item, i) => (
+                  <tr key={item.ticker} className="border-b border-gray-700/30 hover:bg-gray-700/20">
+                    <td className="px-4 py-1.5 text-gray-500 text-xs">{i + 1}</td>
+                    <td className="px-4 py-1.5 font-mono text-white">{item.ticker.replace('KRW-', '')}</td>
+                    <td className="px-4 py-1.5 font-mono text-xs text-right text-gray-300">
+                      {fmtB(item.acc_trade_price_24h)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      )}
+    </div>
   )
 }
 
@@ -50,14 +221,10 @@ function PortfolioHistory() {
   useEffect(() => { load() }, [load])
 
   const triggerSnapshot = async () => {
-    try {
-      await api.post('/portfolio/snapshot')
-      await load()
-    } catch { /* ignore */ }
+    try { await api.post('/portfolio/snapshot'); await load() } catch { /* ignore */ }
   }
 
   if (loading) return null
-  // data.history가 null/undefined인 경우(백엔드 응답 이상) 안전 처리
   if (!data || !Array.isArray(data.history) || data.history.length === 0) {
     return (
       <div className="bg-gray-800 rounded-xl border border-gray-700 p-5">
@@ -77,7 +244,6 @@ function PortfolioHistory() {
 
   const initial = data.initial_capital
   const latest  = data.history[data.history.length - 1]
-  // NaN/null 모두 0으로 처리 (isFinite 로 NaN·Infinity 방어)
   const pnlAmt  = Number.isFinite(latest?.pnl_amount) ? latest.pnl_amount : 0
   const pnlPct  = Number.isFinite(latest?.pnl_pct)    ? latest.pnl_pct    : 0
 
@@ -94,7 +260,6 @@ function PortfolioHistory() {
         </button>
       </div>
 
-      {/* 요약 카드 */}
       <div className="grid grid-cols-3 gap-3 mb-4">
         <div className="bg-gray-700/50 rounded-lg p-3">
           <p className="text-xs text-gray-400 mb-1">원금</p>
@@ -123,7 +288,6 @@ function PortfolioHistory() {
         </div>
       </div>
 
-      {/* 날짜별 테이블 (최근 14일) */}
       <div className="overflow-x-auto max-h-60 overflow-y-auto rounded-lg border border-gray-700/50">
         <table className="w-full text-xs">
           <thead className="sticky top-0 bg-gray-800 border-b border-gray-700">
@@ -163,176 +327,14 @@ function PortfolioHistory() {
   )
 }
 
-// ── ML 신호 + 뉴스 헤드라인 ──────────────────────────────────────
-function NewsPanel({ symbol }) {
-  const [headlines, setHeadlines] = useState(null)
-  const [loading, setLoading]     = useState(false)
-
-  const toggle = async () => {
-    if (loading) return                          // 로딩 중 재클릭 레이스 컨디션 방지
-    if (headlines !== null) { setHeadlines(null); return }
-    setLoading(true)
-    try {
-      const data = await api.get(`/news/${symbol}/headlines`)
-      setHeadlines(data)
-    } catch {
-      setHeadlines({ headlines: [], news_score: null })
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  return (
-    <div>
-      <button onClick={toggle} disabled={loading}
-        className="text-xs text-indigo-400 hover:text-indigo-300 underline underline-offset-2 disabled:opacity-50">
-        {loading ? '…' : headlines ? '닫기' : '뉴스 보기'}
-      </button>
-      {headlines && (
-        <div className="mt-1 bg-gray-900/80 border border-gray-700 rounded-lg p-2 max-w-xs">
-          {headlines.headlines.length === 0 ? (
-            <p className="text-gray-600 text-xs">캐시 없음 (ML 신호 수신 후 1시간 유효)</p>
-          ) : (
-            <ul className="space-y-1">
-              {headlines.headlines.slice(0, 8).map((h, i) => (
-                <li key={i} className="text-xs text-gray-300 leading-snug">• {h}</li>
-              ))}
-            </ul>
-          )}
-        </div>
-      )}
-    </div>
-  )
-}
-
-const SIGNAL_BADGE = {
-  strong_buy:  { label: '강력매수', cls: 'bg-green-800 text-green-300 border-green-600' },
-  buy:         { label: '매수',     cls: 'bg-green-900/60 text-green-400 border-green-700' },
-  hold:        { label: '관망',     cls: 'bg-gray-700 text-gray-400 border-gray-600' },
-  sell:        { label: '매도',     cls: 'bg-red-900/60 text-red-400 border-red-700' },
-  strong_sell: { label: '강력매도', cls: 'bg-red-800 text-red-300 border-red-600' },
-}
-
-const FG_LABEL = (v) => {
-  if (v === undefined || v === null) return null
-  if (v <= -0.5) return { text: '극도공포', cls: 'text-blue-400' }
-  if (v <= -0.1) return { text: '공포', cls: 'text-blue-300' }
-  if (v < 0.1)   return { text: '중립', cls: 'text-gray-400' }
-  if (v < 0.5)   return { text: '탐욕', cls: 'text-orange-300' }
-  return { text: '극도탐욕', cls: 'text-orange-400' }
-}
-
-function MLSignalRow({ symbol, data }) {
-  const b = SIGNAL_BADGE[data.signal] ?? SIGNAL_BADGE.hold
-  const fg = FG_LABEL(data.fear_greed)
-  return (
-    <tr className="border-b border-gray-700/50 hover:bg-gray-700/20 align-top">
-      <td className="px-4 py-2 font-mono text-sm text-white">{symbol}</td>
-      <td className="px-4 py-2">
-        <span className={`text-xs font-semibold px-2 py-0.5 rounded border ${b.cls}`}>{b.label}</span>
-      </td>
-      <td className="px-4 py-2 font-mono text-sm">{data.buy_prob != null ? `${(data.buy_prob * 100).toFixed(1)}%` : '—'}</td>
-      <td className={`px-4 py-2 font-mono text-sm ${(data.news_score ?? 0) > 0.05 ? 'text-green-400' : (data.news_score ?? 0) < -0.05 ? 'text-red-400' : 'text-gray-400'}`}>
-        {data.news_score != null ? `${data.news_score > 0 ? '+' : ''}${data.news_score.toFixed(3)}` : '—'}
-      </td>
-      <td className={`px-4 py-2 text-xs ${fg ? fg.cls : 'text-gray-600'}`}>
-        {fg ? fg.text : '—'}
-      </td>
-      <td className="px-4 py-2 text-xs text-gray-500">{data.checked_at ?? '-'}</td>
-      <td className="px-4 py-2">
-        <NewsPanel symbol={symbol} />
-      </td>
-    </tr>
-  )
-}
-
-function RetrainButton() {
-  const [status, setStatus] = useState(null)
-  const [busy, setBusy]     = useState(false)
-
-  const trigger = async () => {
-    if (busy) return
-    setBusy(true)
-    setStatus(null)
-    try {
-      const res = await api.post('/agents/retrain')
-      setStatus({ ok: true, msg: res.message })
-    } catch {
-      setStatus({ ok: false, msg: '재학습 요청 실패' })
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  return (
-    <div className="flex items-center gap-3">
-      <button onClick={trigger} disabled={busy}
-        className="text-xs px-3 py-1.5 rounded-lg bg-indigo-700 hover:bg-indigo-600 disabled:opacity-40 text-white font-medium transition-colors">
-        {busy ? '재학습 중…' : '🔄 에이전트 즉시 재학습'}
-      </button>
-      {status && (
-        <span className={`text-xs ${status.ok ? 'text-green-400' : 'text-red-400'}`}>
-          {status.msg}
-        </span>
-      )}
-    </div>
-  )
-}
-
-function FundingArbPanel({ positions }) {
-  if (!positions || positions.length === 0) {
-    return (
-      <BalanceCard title="펀딩레이트 차익거래">
-        <p className="text-gray-500 text-sm text-center py-2">활성 포지션 없음 — 30분마다 자동 스캔</p>
-      </BalanceCard>
-    )
-  }
-  return (
-    <BalanceCard title={`펀딩레이트 차익거래 (${positions.length}개 활성)`}>
-      <div className="overflow-x-auto">
-        <table className="w-full text-sm">
-          <thead>
-            <tr className="text-gray-500 text-xs border-b border-gray-700">
-              <th className="pb-2 text-left">심볼</th>
-              <th className="pb-2 text-right">수량</th>
-              <th className="pb-2 text-right">진입가</th>
-              <th className="pb-2 text-right">보유</th>
-              <th className="pb-2 text-right">수취 펀딩비</th>
-            </tr>
-          </thead>
-          <tbody>
-            {positions.map((p) => (
-              <tr key={p.symbol} className="border-b border-gray-800">
-                <td className="py-2 font-mono text-yellow-300">{p.symbol}</td>
-                <td className="py-2 font-mono text-right text-gray-300">{p.spot_qty.toFixed(4)}</td>
-                <td className="py-2 font-mono text-right text-gray-300">${p.entry_price.toFixed(2)}</td>
-                <td className="py-2 font-mono text-right text-gray-400">{p.age_hours}h</td>
-                <td className={`py-2 font-mono text-right ${p.collected_fr >= 0 ? 'text-green-400' : 'text-red-400'}`}>
-                  {p.collected_fr >= 0 ? '+' : ''}{p.collected_fr.toFixed(4)} USDT
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </BalanceCard>
-  )
-}
-
+// ── 메인 대시보드 ────────────────────────────────────────────────
 export default function Dashboard({ sse }) {
-  const { positions, mlSignals, fundingArb, connected, error } = sse
-  const [kisBalance, setKisBalance] = useState(null)
+  const { positions, connected, error } = sse
   const [upbitBalance, setUpbitBalance] = useState(null)
-  const [upbitError, setUpbitError] = useState(null)
-  const [loading, setLoading] = useState(true)
+  const [upbitError, setUpbitError]     = useState(null)
+  const [loading, setLoading]           = useState(true)
 
   const fetchBalances = useCallback(async () => {
-    try {
-      const kis = await api.get('/balance/kis')
-      setKisBalance(kis)
-    } catch {
-      // KIS 키 미설정 또는 API 오류 시 무시
-    }
     try {
       const upbit = await api.get('/balance/upbit')
       setUpbitBalance(upbit)
@@ -353,7 +355,6 @@ export default function Dashboard({ sse }) {
 
   return (
     <div className="space-y-6">
-      {/* SSE 상태 배너 */}
       {error && (
         <div className="bg-yellow-900/50 border border-yellow-600 text-yellow-300 text-sm px-4 py-2 rounded-lg">
           ⚠ {error}
@@ -362,18 +363,14 @@ export default function Dashboard({ sse }) {
 
       {/* 잔고 카드 */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        {/* KIS: v3에서 미사용 */}
         <BalanceCard title="KIS 계좌">
-          {loading ? (
-            <p className="text-gray-500 text-sm">불러오는 중...</p>
-          ) : kisBalance ? (
-            <>
-              <Stat label="주문 가능 예수금" value={`${fmt(kisBalance.cash)}원`} color="text-blue-300" />
-              <Stat label="총 평가금액" value={`${fmt(kisBalance.total_eval)}원`} />
-              <Stat label="보유 종목" value={`${kisBalance.holdings?.length ?? 0}개`} />
-            </>
-          ) : (
-            <p className="text-gray-500 text-sm">KIS API 키 미설정</p>
-          )}
+          <div className="flex items-center gap-2 mb-2">
+            <span className="text-xs font-semibold px-2 py-0.5 rounded bg-gray-700 text-gray-400 border border-gray-600">
+              v3 모의 실험용 (미사용)
+            </span>
+          </div>
+          <p className="text-gray-500 text-sm">KIS 단타는 v3에서 비활성화 — Upbit Donchian 전략만 사용</p>
         </BalanceCard>
 
         <BalanceCard title="업비트 계좌">
@@ -393,43 +390,17 @@ export default function Dashboard({ sse }) {
         </BalanceCard>
       </div>
 
-      {/* 에이전트 재학습 */}
-      <div className="bg-gray-800 rounded-xl border border-gray-700 px-5 py-3 flex items-center justify-between">
-        <div>
-          <span className="text-sm font-semibold">AI 에이전트 학습</span>
-          <span className="text-xs text-gray-500 ml-2">매일 18:00 자동 재학습 | 수동 트리거 가능</span>
-        </div>
-        <RetrainButton />
-      </div>
+      {/* PAPER 원장 */}
+      <PaperLedgerCard />
 
-      {/* 포트폴리오 손익 히스토리 */}
+      {/* Donchian 신호 */}
+      <DonchianSignals />
+
+      {/* 유니버스 목록 */}
+      <UniversePanel />
+
+      {/* 포트폴리오 히스토리 */}
       <PortfolioHistory />
-
-      {/* ML 신호 현황 */}
-      {Object.keys(mlSignals).length > 0 && (
-        <div className="bg-gray-800 rounded-xl border border-gray-700 overflow-hidden">
-          <div className="px-5 py-4 border-b border-gray-700 flex items-center gap-2">
-            <span className="text-sm font-semibold">ML 신호 현황</span>
-            <span className="text-xs text-gray-500">매 정각 자동 갱신</span>
-          </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="text-gray-400 text-xs border-b border-gray-700">
-                  {['종목', '신호', '매수확률', '뉴스감성', '공포탐욕', '갱신', '뉴스 헤드라인'].map((h) => (
-                    <th key={h} className="text-left px-4 py-2 font-medium">{h}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {Object.entries(mlSignals).map(([symbol, data]) => (
-                  <MLSignalRow key={symbol} symbol={symbol} data={data} />
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
 
       {/* 현재 포지션 */}
       <div className="bg-gray-800 rounded-xl border border-gray-700 overflow-hidden">
@@ -451,39 +422,37 @@ export default function Dashboard({ sse }) {
             <table className="w-full text-sm">
               <thead>
                 <tr className="text-gray-400 text-xs border-b border-gray-700">
-                  {['종목', '전략', '수량', '매수가', '손절가', '익절가', '개설일'].map((h) => (
+                  {['종목', '전략', '수량', '매수가', '트레일링 스탑', '개설일'].map(h => (
                     <th key={h} className="text-left px-4 py-3 font-medium">{h}</th>
                   ))}
                 </tr>
               </thead>
               <tbody>
-                {posEntries.map(([symbol, pos]) => {
-                  return (
-                    <tr key={symbol} className="border-b border-gray-700/50 hover:bg-gray-700/30 transition-colors">
-                      <td className="px-4 py-3 font-mono font-semibold text-white">{symbol}</td>
-                      <td className="px-4 py-3">
-                        <span className="bg-indigo-900/60 text-indigo-300 text-xs px-2 py-0.5 rounded">
-                          {(pos.strategy ?? '—').replace('_', ' ')}
-                        </span>
-                      </td>
-                      <td className="px-4 py-3 font-mono">
-                        {pos.is_crypto ? (pos.qty ?? 0).toFixed(8) : `${pos.qty ?? 0}주`}
-                      </td>
-                      <td className="px-4 py-3 font-mono">{fmt(Math.round(pos.entry_price))}원</td>
-                      <td className="px-4 py-3 font-mono text-red-400">{fmt(Math.round(pos.stop_loss_price))}원</td>
-                      <td className="px-4 py-3 font-mono text-green-400">{fmt(Math.round(pos.take_profit_price))}원</td>
-                      <td className="px-4 py-3 text-gray-400 text-xs">{pos.opened_at?.slice(0, 16)?.replace('T', ' ')}</td>
-                    </tr>
-                  )
-                })}
+                {posEntries.map(([symbol, pos]) => (
+                  <tr key={symbol} className="border-b border-gray-700/50 hover:bg-gray-700/30 transition-colors">
+                    <td className="px-4 py-3 font-mono font-semibold text-white">{symbol}</td>
+                    <td className="px-4 py-3">
+                      <span className="bg-indigo-900/60 text-indigo-300 text-xs px-2 py-0.5 rounded">
+                        {(pos.strategy ?? '—').replace('_', ' ')}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 font-mono">
+                      {pos.is_crypto ? (pos.qty ?? 0).toFixed(8) : `${pos.qty ?? 0}주`}
+                    </td>
+                    <td className="px-4 py-3 font-mono">{fmt(Math.round(pos.entry_price))}원</td>
+                    <td className="px-4 py-3 font-mono text-yellow-300">
+                      {fmt(Math.round(pos.trailing_stop_price ?? pos.stop_loss_price))}원
+                    </td>
+                    <td className="px-4 py-3 text-gray-400 text-xs">
+                      {pos.opened_at?.slice(0, 16)?.replace('T', ' ')}
+                    </td>
+                  </tr>
+                ))}
               </tbody>
             </table>
           </div>
         )}
       </div>
-
-      {/* 펀딩레이트 차익거래 */}
-      <FundingArbPanel positions={fundingArb} />
     </div>
   )
 }
