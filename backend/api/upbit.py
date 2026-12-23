@@ -165,6 +165,74 @@ async def get_top_tickers(n: int = 50) -> list[str]:
     return top[:n]
 
 
+_STABLECOINS = {
+    "KRW-USDT", "KRW-USDC", "KRW-DAI", "KRW-TUSD", "KRW-BUSD",
+    "KRW-USDD", "KRW-FRAX", "KRW-GUSD",
+}
+
+_UNIVERSE_CACHE: tuple[list[str], float] | None = None
+_UNIVERSE_TTL = 86_400.0  # 하루 (월간 갱신은 scheduler에서 강제 갱신)
+
+
+async def get_universe(n: int = 20) -> list[str]:
+    """v3 유니버스 자동 선정.
+
+    조건:
+    - KRW 마켓
+    - 24h 거래대금 ≥ 30억 원 (30B KRW)
+    - 가격 ≥ 500원 (최소 틱 사이즈 필터)
+    - 스테이블코인 제외
+    - 거래대금 기준 상위 N개 (기본 20)
+
+    참고: 논문의 "365일 상장" 조건은 업비트 API에서 직접 조회 불가이므로
+    거래대금 하한(30억) 필터로 근사 대체. 신규 상장 단기 급등 코인은
+    대부분 30일 평균 거래대금이 낮아 자연 제외됨. docs/DECISIONS.md 참고.
+    """
+    global _UNIVERSE_CACHE
+    import time
+    now = time.time()
+    if _UNIVERSE_CACHE and now - _UNIVERSE_CACHE[1] < _UNIVERSE_TTL:
+        return _UNIVERSE_CACHE[0][:n]
+
+    _MIN_VOLUME = 30_000_000_000  # 30B KRW (v3 규정)
+    _MIN_PRICE = 500
+
+    async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+        resp = await client.get(f"{_BASE}/market/all", params={"isDetails": "false"})
+        resp.raise_for_status()
+        krw_markets = [
+            m["market"] for m in resp.json()
+            if m["market"].startswith("KRW-") and m["market"] not in _STABLECOINS
+        ]
+
+        all_tickers: list[dict] = []
+        for i in range(0, len(krw_markets), 100):
+            batch = krw_markets[i:i + 100]
+            r = await client.get(f"{_BASE}/ticker", params={"markets": ",".join(batch)})
+            r.raise_for_status()
+            all_tickers.extend(r.json())
+
+    filtered = [
+        d for d in all_tickers
+        if float(d.get("acc_trade_price_24h") or 0) >= _MIN_VOLUME
+        and float(d.get("trade_price") or 0) >= _MIN_PRICE
+        and d["market"] not in _STABLECOINS
+    ]
+    filtered.sort(key=lambda d: float(d.get("acc_trade_price_24h") or 0), reverse=True)
+    universe = [d["market"] for d in filtered[:n]]
+
+    _UNIVERSE_CACHE = (universe, now)
+    logger.info("[Universe] 선정 완료: %d개 / 후보 %d개 → %s", len(universe), len(filtered), universe)
+    return universe
+
+
+async def invalidate_universe_cache() -> None:
+    """유니버스 캐시 강제 만료 (월간 갱신 cron에서 호출)."""
+    global _UNIVERSE_CACHE
+    _UNIVERSE_CACHE = None
+    logger.info("[Universe] 캐시 초기화 — 다음 호출 시 재선정")
+
+
 async def get_momentum_tickers(n: int = 7, max_change: float = 0.15) -> list[str]:
     """24h 상승률 + 거래대금 기반 모멘텀 상위 N개 티커.
 

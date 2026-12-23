@@ -329,22 +329,33 @@ class TradingScheduler:
     def remove_upbit_ticker(self, ticker: str) -> None:
         self._upbit_tickers = [t for t in self._upbit_tickers if t != ticker]
 
-    async def _refresh_momentum_tickers(self) -> None:
-        """30분마다 24h 상승률+거래대금 기반으로 실매매 종목 자동 교체."""
+    async def _refresh_universe_tickers(self) -> None:
+        """v3 유니버스 갱신 — 거래대금 30B 이상 상위 20개로 교체.
+
+        일일 1회 갱신으로 충분 (거래대금 상위는 단기에 크게 안 변함).
+        월간 cron에서 upbit.invalidate_universe_cache() 호출 후 이 함수를 재실행.
+        """
         from backend.api import upbit as _upbit
         try:
-            new_tickers = await _upbit.get_momentum_tickers(n=7)
+            new_tickers = await _upbit.get_universe(n=20)
             old_set = set(self._upbit_tickers)
             new_set = set(new_tickers)
             added   = new_set - old_set
             removed = old_set - new_set
             self._upbit_tickers = new_tickers
             if added or removed:
-                logger.warning("[모멘텀] 종목 교체 +%s -%s → %s", sorted(added), sorted(removed), new_tickers)
+                logger.warning("[유니버스] 종목 교체 +%s -%s → %s", sorted(added), sorted(removed), new_tickers)
             else:
-                logger.info("[모멘텀] 종목 유지: %s", new_tickers)
+                logger.info("[유니버스] 종목 유지 (%d개): %s", len(new_tickers), new_tickers)
         except Exception as e:
-            logger.warning("[모멘텀] 종목 갱신 실패: %s", e)
+            logger.warning("[유니버스] 갱신 실패 (기존 목록 유지): %s", e)
+
+    async def _monthly_universe_refresh(self) -> None:
+        """매월 1일 00:01 KST — 유니버스 캐시 초기화 후 재선정."""
+        from backend.api.upbit import invalidate_universe_cache
+        await invalidate_universe_cache()
+        await self._refresh_universe_tickers()
+        logger.info("[유니버스] 월간 갱신 완료")
 
     def get_positions(self) -> dict[str, Position]:
         """현재 보유 포지션 스냅샷 반환."""
@@ -447,15 +458,10 @@ class TradingScheduler:
             coalesce=True,
             max_instances=1,
         )
-        # 종가매매 스캐너: 14:50, 14:55 KST (평일)
-        self._scheduler.add_job(
-            self._jongga_scanner_tick,
-            CronTrigger(day_of_week="mon-fri", hour=14, minute="50,55", timezone=KST),
-            id="jongga_scanner",
-            replace_existing=True,
-            coalesce=True,
-            max_instances=1,
-        )
+        # v3: KIS 단타(종가매매 스캐너) 비활성화 — 월간 리밸런싱만 유지
+        # 종목 없는 KIS tick + jongga_scanner는 cron 등록하지 않음
+        # (기존 코드 보존: _jongga_scanner_tick, _process_kis_symbol 등은 삭제하지 않음)
+
         # Upbit: 24/7 5분마다
         self._scheduler.add_job(
             self._upbit_tick,
@@ -501,20 +507,27 @@ class TradingScheduler:
             coalesce=True,
             max_instances=1,
         )
-        # 모멘텀 기반 종목 자동 교체: 30분마다 24h 상승률+거래대금 상위 7개로 갱신
+        # 유니버스 갱신: 하루 1회 02:00 KST (거래 조용한 시간대)
         self._scheduler.add_job(
-            self._refresh_momentum_tickers,
-            CronTrigger(minute="*/30", timezone=KST),
-            id="momentum_refresh",
+            self._refresh_universe_tickers,
+            CronTrigger(hour=2, minute=0, timezone=KST),
+            id="universe_refresh",
+            replace_existing=True,
+            coalesce=True,
+            max_instances=1,
+        )
+        # 월간 유니버스 재선정: 매월 1일 00:01 KST
+        self._scheduler.add_job(
+            self._monthly_universe_refresh,
+            CronTrigger(day=1, hour=0, minute=1, timezone=KST),
+            id="monthly_universe",
             replace_existing=True,
             coalesce=True,
             max_instances=1,
         )
 
-        # 기본 코인 임시 등록 (첫 모멘텀 갱신 전까지 실매매 가능하도록)
-        _default_coins = ["KRW-BTC", "KRW-ETH", "KRW-XRP", "KRW-SOL", "KRW-DOGE",
-                          "KRW-ADA", "KRW-AVAX", "KRW-DOT", "KRW-LINK", "KRW-POL"]
-        for _c in _default_coins:
+        # 기본 코인 등록 (첫 유니버스 갱신 전까지 사용할 fallback — BTC/ETH만)
+        for _c in ["KRW-BTC", "KRW-ETH"]:
             self.add_upbit_ticker(_c)
 
         self._scheduler.start()
@@ -523,12 +536,10 @@ class TradingScheduler:
             self._kis_symbols,
             self._upbit_tickers,
         )
-        # 시작 직후 즉시 갱신 (첫 cron 전에 초기값 0.0 방지)
+        # 시작 직후 유니버스 갱신 (첫 cron 전에 BTC/ETH만 감시하는 상태 방지)
         import asyncio as _asyncio
-        _t1 = _asyncio.create_task(self._refresh_momentum_tickers())
-        _t1.add_done_callback(lambda t: logger.warning("[Scheduler] 모멘텀 갱신 예외: %s", t.exception()) if t.exception() else None)
-        _t2 = _asyncio.create_task(_refresh_market_context())  # Fear&Greed, BTC 도미넌스 즉시 초기화
-        _t2.add_done_callback(lambda t: logger.warning("[Scheduler] 시장컨텍스트 갱신 예외: %s", t.exception()) if t.exception() else None)
+        _t1 = _asyncio.create_task(self._refresh_universe_tickers())
+        _t1.add_done_callback(lambda t: logger.warning("[Scheduler] 유니버스 갱신 예외: %s", t.exception()) if t.exception() else None)
 
     def stop(self) -> None:
         """스케줄러 중지. FastAPI lifespan shutdown 에서 호출."""

@@ -210,15 +210,41 @@ class _RSIStrategy(_BaseStrategy):
 class _DonchianStrategy(_BaseStrategy):
     """Donchian 채널 앙상블 추세추종 전략 (SSRN 5209907).
 
-    다중 채널 너비 앙상블:
-      - 코인: [10, 20, 55]  / 주식: [20, 55, 110]
-    BUY : 과반수 채널에서 close > N봉 최고가 (직전 N봉 기준)
-    SELL: 과반수 채널에서 close < N/2봉 최저가 (직전 N/2봉 기준)
+    9개 기간 [5,10,20,30,60,90,150,250,360] 앙상블:
+    BUY : 과반수 채널에서 close > 직전 L봉 최고가
+    SELL: 과반수 채널에서 트레일링 스탑 돌파 (종가 < max(이전 스탑, 오늘 중간선))
+    트레일링 스탑은 진입 시 중간선으로 초기화, 이후 매일 올리기만 함.
     """
 
     params = (
-        ("periods", (20, 55, 110)),  # is_crypto=True이면 run_backtest에서 override
+        ("periods", (5, 10, 20, 30, 60, 90, 150, 250, 360)),
     )
+
+    def __init__(self) -> None:
+        super().__init__()
+        # 기간별 트레일링 스탑 (포지션 진입 시 초기화)
+        self._trailing_stops: dict[int, float] = {}
+
+    def _reset_trailing_stops(self, close: float) -> None:
+        """진입 시 각 기간의 트레일링 스탑 초기화."""
+        for period in self.params.periods:
+            if len(self.data) >= period + 1:
+                upper = max(self.data.high[-i] for i in range(1, period + 1))
+                lower = min(self.data.low[-i]  for i in range(1, period + 1))
+                self._trailing_stops[period] = (upper + lower) / 2
+            else:
+                self._trailing_stops[period] = close * 0.9
+
+    def _update_trailing_stops(self) -> None:
+        """매 봉마다 중간선이 오르면 스탑 갱신 (내리지 않음)."""
+        for period in self.params.periods:
+            if len(self.data) < period + 1:
+                continue
+            upper = max(self.data.high[-i] for i in range(1, period + 1))
+            lower = min(self.data.low[-i]  for i in range(1, period + 1))
+            mid = (upper + lower) / 2
+            prev = self._trailing_stops.get(period, mid)
+            self._trailing_stops[period] = max(prev, mid)
 
     def next(self) -> None:
         if self._order:
@@ -231,26 +257,30 @@ class _DonchianStrategy(_BaseStrategy):
         for period in self.params.periods:
             if len(self.data) < period + 1:
                 continue
-            # 직전 period봉 최고가 (현재봉 제외)
             upper = max(self.data.high[-i] for i in range(1, period + 1))
-            exit_period = max(period // 2, 5)
-            lower = min(self.data.low[-i] for i in range(1, exit_period + 1))
 
             if close > upper:
                 buy_votes += 1
-            elif close < lower:
-                sell_votes += 1
+
+            # 보유 중이면 트레일링 스탑 체크
+            if self.position:
+                stop = self._trailing_stops.get(period, 0)
+                if close < stop:
+                    sell_votes += 1
 
         n = len(self.params.periods)
         threshold = n / 2
 
         if self.position:
+            self._update_trailing_stops()
             if self._is_stop_loss() or sell_votes > threshold:
+                self._trailing_stops.clear()
                 self._order = self.close()
         else:
             if buy_votes > threshold:
                 size = self._calc_size(close)
                 if size > 0:
+                    self._reset_trailing_stops(close)
                     self._order = self.buy(size=size)
 
 
@@ -284,8 +314,8 @@ def _strategy_params(strategy_name: str, is_crypto: bool = False) -> dict[str, A
             "rsi_overbought": settings.rsi_overbought,
         }
     if strategy_name == "donchian":
-        # SSRN 5209907 권장 기간: 코인 [10,20,55] / 주식 [20,55,110]
-        return {"periods": (10, 20, 55) if is_crypto else (20, 55, 110)}
+        # SSRN 5209907 기반 9개 기간 (코인/주식 구분 없음 — donchian.py PERIODS와 동일)
+        return {"periods": (5, 10, 20, 30, 60, 90, 150, 250, 360)}
     return {}
 
 
